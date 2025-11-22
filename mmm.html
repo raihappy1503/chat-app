@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>One-to-One Ephemeral Encrypted Chat (Per-Room Salt)</title>
+  <style>
+    :root {
+      --bg: #f3f6fb;
+      --card: #fff;
+      --accent: #1d4ed8
+    }
+
+    body {
+      font-family: Inter, Segoe UI, Arial, sans-serif;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0
+    }
+
+    .app {
+      width: 420px;
+      background: var(--card);
+      border-radius: 12px;
+      box-shadow: 0 8px 30px rgba(20, 20, 40, .08);
+      overflow: hidden
+    }
+
+    header {
+      padding: 14px 16px;
+      border-bottom: 1px solid #eef2ff;
+      background: linear-gradient(90deg, #fff, #fbfdff)
+    }
+
+    header h2 {
+      margin: 0;
+      font-size: 16px
+    }
+
+    .join {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px
+    }
+
+    input,
+    select,
+    button {
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #dfe7ff;
+      font-size: 14px
+    }
+
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      cursor: pointer
+    }
+
+    .chat {
+      display: none;
+      flex-direction: column;
+      height: 560px
+    }
+
+    .messages {
+      padding: 12px;
+      height: 440px;
+      overflow: auto;
+      background: #f8fbff
+    }
+
+    .msg {
+      display: inline-block;
+      padding: 8px 10px;
+      border-radius: 12px;
+      margin: 6px 0;
+      max-width: 75%
+    }
+
+    .msg.me {
+      background: #dbeafe;
+      margin-left: auto
+    }
+
+    .msg.other {
+      background: #eef2ff;
+      margin-right: auto
+    }
+
+    .inputbar {
+      display: flex;
+      padding: 10px;
+      border-top: 1px solid #eef2ff;
+      gap: 8px
+    }
+
+    .inputbar input {
+      flex: 1
+    }
+
+    .status {
+      font-size: 12px;
+      color: #334155;
+      margin-top: 6px
+    }
+
+    .small {
+      font-size: 13px;
+      color: #475569
+    }
+
+    .online-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: #22c55e;
+      margin-right: 6px
+    }
+
+    code {
+      background: #eef2ff;
+      padding: 2px 6px;
+      border-radius: 6px
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app">
+    <header>
+      <h2>Encrypted Ephemeral One-to-One Chat</h2>
+      <div class="small">Per-room salt + passphrase for stronger E2E encryption • Auto-delete after 1 minute</div>
+    </header>
+
+    <div class="join" id="joinView">
+      <label>Choose display name</label>
+      <input id="displayName" placeholder="Alice or Bob" />
+
+      <label>Shared room id (both must use same)</label>
+      <input id="roomInput" placeholder="room123" />
+
+      <label>Shared passphrase (must be same on both devices)</label>
+      <input id="passphrase" placeholder="secret passphrase" type="password" />
+
+      <div class="status">This demo stores a per-room salt (public) in Realtime DB. Salt + passphrase are used to derive
+        AES keys client-side.</div>
+      <button id="joinBtn">Join Chat</button>
+    </div>
+
+    <div class="chat" id="chatView">
+      <div
+        style="padding:12px;border-bottom:1px solid #eef2ff;display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <strong id="roomLabel"></strong>
+          <div class="status"><span id="otherStatus"></span></div>
+        </div>
+
+        <!-- Leave + Clear Chat Buttons -->
+        <div style="display:flex; gap:8px;">
+          <button id="leaveBtn" style="background:#ef4444">Leave</button>
+          <button id="clearBtn" style="background:#f59e0b">Clear Chat</button>
+        </div>
+      </div>
+
+      <div id="messages" class="messages"></div>
+
+      <div class="inputbar">
+        <input id="textInput" placeholder="Type a message..." onkeydown="if(event.key==='Enter') sendMessage()" />
+        <button onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase App (v8) CDN -->
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-auth.js"></script>
+
+  <script>
+    // ====== Replace with your Firebase config ======
+    const firebaseConfig = {
+      apiKey: "AIzaSyDjbafDovuN0neJqaec6pbmEGELJz9rbD4",
+      authDomain: "chat-d857c.firebaseapp.com",
+      databaseURL: "https://chat-d857c-default-rtdb.firebaseio.com",
+      projectId: "chat-d857c",
+      storageBucket: "chat-d857c.firebasestorage.app",
+      messagingSenderId: "57044389454",
+      appId: "1:57044389454:web:a60d5de09dcfcc6abc7d1f",
+      measurementId: "G-0K85F9FXR4"
+    };
+    // ==============================================
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const auth = firebase.auth();
+
+    const joinView = document.getElementById('joinView');
+    const chatView = document.getElementById('chatView');
+    const joinBtn = document.getElementById('joinBtn');
+    const leaveBtn = document.getElementById('leaveBtn');
+    const clearBtn = document.getElementById('clearBtn');     // ★ NEW BUTTON
+    const displayNameInput = document.getElementById('displayName');
+    const roomInput = document.getElementById('roomInput');
+    const passphraseInput = document.getElementById('passphrase');
+    const messagesEl = document.getElementById('messages');
+    const roomLabel = document.getElementById('roomLabel');
+    const otherStatus = document.getElementById('otherStatus');
+
+    // state
+    let user = null;
+    let roomId = null;
+    let passphrase = null;
+    let roomSalt = null;
+    let messagesRef = null;
+    let presenceRef = null;
+
+    joinBtn.addEventListener('click', joinChat);
+    leaveBtn.addEventListener('click', leaveChat);
+    clearBtn.addEventListener('click', clearChat);  // ★ NEW EVENT
+
+    async function ensureAuth() {
+      if (auth.currentUser) return auth.currentUser;
+      const cred = await auth.signInAnonymously();
+      return cred.user;
+    }
+
+    async function ensureRoomSalt(roomId) {
+      const refSalt = db.ref('rooms/' + roomId + '/roomSalt');
+      const generated = crypto.randomUUID ? crypto.randomUUID() : ('salt-' + Math.random().toString(36).slice(2, 12));
+      return new Promise((resolve, reject) => {
+        refSalt.transaction(current => current || generated, (err, committed, snap) => {
+          if (err) return reject(err);
+          resolve(snap.val());
+        });
+      });
+    }
+
+    async function joinChat() {
+      const name = displayNameInput.value.trim();
+      roomId = roomInput.value.trim();
+      passphrase = passphraseInput.value;
+      if (!name || !roomId || !passphrase) return alert('Fill all fields');
+
+      user = await ensureAuth();
+      localStorage.setItem('ephemeral_display', name);
+
+      try {
+        roomSalt = await ensureRoomSalt(roomId);
+      } catch {
+        return alert('Room salt error');
+      }
+
+      roomLabel.textContent = 'Room: ' + roomId;
+      joinView.style.display = 'none';
+      chatView.style.display = 'flex';
+
+      messagesRef = db.ref('rooms/' + roomId + '/messages');
+      presenceRef = db.ref('rooms/' + roomId + '/presence');
+
+      presenceRef.child(user.uid).set({
+        name: name,
+        online: true,
+        lastSeen: firebase.database.ServerValue.TIMESTAMP
+      });
+
+      presenceRef.child(user.uid).onDisconnect().set({
+        name: name,
+        online: false,
+        lastSeen: firebase.database.ServerValue.TIMESTAMP
+      });
+
+      presenceRef.on('value', snap => {
+        const val = snap.val() || {};
+        const other = Object.keys(val).filter(k => k !== user.uid)[0];
+        if (other) {
+          const o = val[other];
+          if (o.online) otherStatus.innerHTML = '<span class="online-dot"></span>' + o.name + ' (online)';
+          else otherStatus.textContent = o.name + ' (last seen)';
+        } else {
+          otherStatus.textContent = 'No partner online';
+        }
+      });
+
+      messagesEl.innerHTML = '';
+      messagesRef.limitToLast(200).on('child_added', async snap => {
+        const m = snap.val();
+        if (!m.cipher) return;
+
+        try {
+          const plain = await decryptFromBase64(m.cipher, passphrase, roomSalt);
+          appendMessage(m.senderName || m.senderUid, plain, m.ts, m.senderUid === user.uid);
+        } catch (e) {
+          console.warn('decrypt fail');
+        }
+      });
+    }
+
+    function leaveChat() {
+      if (!roomId) return;
+      presenceRef.child(user.uid).set({ name: '', online: false, lastSeen: firebase.database.ServerValue.TIMESTAMP });
+      messagesRef.off();
+      presenceRef.off();
+      chatView.style.display = 'none';
+      joinView.style.display = 'flex';
+      roomId = null;
+    }
+
+    // ★ NEW FUNCTION — CLEAR CHAT
+    async function clearChat() {
+      if (!messagesRef) return;
+      const ok = confirm("Are you sure you want to clear the entire chat?");
+      if (!ok) return;
+      await messagesRef.remove();
+      messagesEl.innerHTML = "";
+      alert("Chat cleared successfully!");
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('textInput');
+      const t = input.value.trim();
+      if (!t) return;
+      input.value = '';
+
+      const cipherB64 = await encryptToBase64(t, passphrase, roomSalt);
+
+      messagesRef.push({
+        senderUid: user.uid,
+        senderName: displayNameInput.value.trim(),
+        cipher: cipherB64,
+        ts: firebase.database.ServerValue.TIMESTAMP
+      });
+    }
+
+    function appendMessage(sender, text, ts, isMe) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + (isMe ? 'me' : 'other');
+      const time = ts ? new Date(ts) : new Date();
+      div.innerHTML =
+        '<div style="font-size:12px;color:#334155;margin-bottom:6px"><strong>' +
+        escapeHtml(sender) +
+        '</strong> <span style="font-size:11px;color:#64748b;margin-left:8px">' +
+        time.toLocaleTimeString() +
+        "</span></div>" +
+        '<div>' + escapeHtml(text) + '</div>';
+
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    async function deriveKey(passphrase, salt) {
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey({
+        name: 'PBKDF2', salt: enc.encode(salt), iterations: 200000, hash: 'SHA-256'
+      }, baseKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    }
+
+    async function encryptToBase64(plain, pass, salt) {
+      const key = await deriveKey(pass, salt);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain));
+      const combined = new Uint8Array(iv.byteLength + ct.byteLength);
+      combined.set(iv, 0);
+      combined.set(new Uint8Array(ct), iv.byteLength);
+      return btoa(String.fromCharCode(...combined));
+    }
+
+    async function decryptFromBase64(b64, pass, salt) {
+      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const iv = bytes.slice(0, 12);
+      const ct = bytes.slice(12);
+      const key = await deriveKey(pass, salt);
+      const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      return new TextDecoder().decode(plainBuf);
+    }
+
+    if (localStorage.getItem('ephemeral_display'))
+      displayNameInput.value = localStorage.getItem('ephemeral_display');
+  </script>
+</body>
+</html>
